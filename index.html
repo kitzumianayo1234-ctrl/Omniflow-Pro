@@ -1,0 +1,769 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Calendar, 
+  CheckCircle2, 
+  Clock, 
+  AlertCircle, 
+  XCircle, 
+  Plus, 
+  Trash2, 
+  Edit3, 
+  ChevronLeft, 
+  ChevronRight, 
+  LayoutDashboard, 
+  FileText, 
+  History, 
+  Download,
+  Search,
+  StickyNote,
+  Filter,
+  Sparkles,
+  Loader2,
+  Lightbulb
+} from 'lucide-react';
+
+// --- Gemini API Integration ---
+
+const apiKey = ""; // Environment provides this at runtime
+
+async function callGemini(prompt, systemInstruction = "", isJson = false) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+  
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    systemInstruction: systemInstruction ? { parts: [{ text: systemInstruction }] } : undefined,
+  };
+
+  if (isJson) {
+    payload.generationConfig = {
+      responseMimeType: "application/json"
+    };
+  }
+
+  let delay = 1000;
+  for (let i = 0; i < 5; i++) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      
+      const data = await response.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      return isJson ? JSON.parse(text) : text;
+    } catch (error) {
+      if (i === 4) throw error;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay *= 2;
+    }
+  }
+}
+
+// --- Helper Components & Constants ---
+
+const STATUS_CONFIG = {
+  'PENDING': { color: 'bg-gray-100 text-gray-700 border-gray-200', icon: Clock },
+  'ON-GOING': { color: 'bg-blue-100 text-blue-700 border-blue-200', icon: AlertCircle },
+  'DONE': { color: 'bg-green-100 text-green-700 border-green-200', icon: CheckCircle2 },
+  'CANCELLED': { color: 'bg-red-100 text-red-700 border-red-200', icon: XCircle },
+};
+
+const VIEW_TYPES = {
+  CALENDAR: 'calendar',
+  TASKS: 'tasks',
+  HISTORY: 'history',
+  NOTES: 'notes',
+  CATEGORIES: 'categories'
+};
+
+// --- Main Application ---
+
+export default function App() {
+  const [activeView, setActiveView] = useState(VIEW_TYPES.TASKS);
+  const [tasks, setTasks] = useState([]);
+  const [notes, setNotes] = useState([]);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState(null);
+  const [isAiLoading, setIsAiLoading] = useState(false);
+  
+  // Search and Filter State
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Form State
+  const [formData, setFormData] = useState({
+    title: '',
+    description: '',
+    date: new Date().toISOString().split('T')[0],
+    status: 'PENDING',
+    remarks: ''
+  });
+
+  // Load Initial Data
+  useEffect(() => {
+    const savedTasks = localStorage.getItem('omnitask_tasks');
+    const savedNotes = localStorage.getItem('omnitask_notes');
+    if (savedTasks) setTasks(JSON.parse(savedTasks));
+    if (savedNotes) setNotes(JSON.parse(savedNotes));
+  }, []);
+
+  // Save Data
+  useEffect(() => {
+    localStorage.setItem('omnitask_tasks', JSON.stringify(tasks));
+  }, [tasks]);
+
+  useEffect(() => {
+    localStorage.setItem('omnitask_notes', JSON.stringify(notes));
+  }, [notes]);
+
+  const handleOpenModal = (task = null) => {
+    if (task) {
+      setEditingTask(task);
+      setFormData(task);
+    } else {
+      setEditingTask(null);
+      setFormData({
+        title: '',
+        description: '',
+        date: new Date().toISOString().split('T')[0],
+        status: 'PENDING',
+        remarks: ''
+      });
+    }
+    setIsModalOpen(true);
+  };
+
+  const handleSaveTask = (e) => {
+    if (e) e.preventDefault();
+    if (editingTask) {
+      setTasks(tasks.map(t => t.id === editingTask.id ? { ...formData, id: t.id } : t));
+    } else {
+      setTasks([...tasks, { ...formData, id: Date.now() }]);
+    }
+    setIsModalOpen(false);
+  };
+
+  const deleteTask = (id) => {
+    setTasks(tasks.filter(t => t.id !== id));
+  };
+
+  // ✨ AI Feature: Breakdown Task
+  const handleAiBreakdown = async () => {
+    if (!formData.title) return;
+    setIsAiLoading(true);
+    try {
+      const result = await callGemini(
+        `Task: ${formData.title}. Description currently: ${formData.description}`,
+        `You are a productivity expert. Provide a JSON object with two keys: "description" (a 3-step action plan based on the title) and "remarks" (a helpful tip or observation about this task). Keep it concise.`,
+        true
+      );
+      setFormData(prev => ({
+        ...prev,
+        description: result.description || prev.description,
+        remarks: result.remarks || prev.remarks
+      }));
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsAiLoading(false);
+    }
+  };
+
+  // Export Logic
+  const exportToCSV = () => {
+    const headers = ['Title', 'Description', 'Date', 'Status', 'Remarks'];
+    const rows = tasks.map(t => [t.title, t.description, t.date, t.status, t.remarks]);
+    let csvContent = "data:text/csv;charset=utf-8," + headers.join(",") + "\n" + rows.map(e => e.join(",")).join("\n");
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", "tasks_report.csv");
+    document.body.appendChild(link);
+    link.click();
+  };
+
+  return (
+    <div className="flex h-screen bg-slate-50 font-sans text-slate-900 overflow-hidden">
+      {/* Sidebar Navigation */}
+      <nav className="w-20 md:w-64 bg-white border-r border-slate-200 flex flex-col h-full shadow-sm">
+        <div className="p-6 mb-4 flex items-center gap-3">
+          <div className="bg-indigo-600 p-2 rounded-lg">
+            <CheckCircle2 className="text-white w-6 h-6" />
+          </div>
+          <span className="hidden md:block font-bold text-xl tracking-tight">OmniTask <span className="text-indigo-600">Pro</span></span>
+        </div>
+        
+        <div className="flex-1 space-y-2 px-3">
+          <NavItem active={activeView === VIEW_TYPES.TASKS} icon={LayoutDashboard} label="Task Dashboard" onClick={() => setActiveView(VIEW_TYPES.TASKS)} />
+          <NavItem active={activeView === VIEW_TYPES.CALENDAR} icon={Calendar} label="Calendar View" onClick={() => setActiveView(VIEW_TYPES.CALENDAR)} />
+          <NavItem active={activeView === VIEW_TYPES.CATEGORIES} icon={Filter} label="Analytics" onClick={() => setActiveView(VIEW_TYPES.CATEGORIES)} />
+          <NavItem active={activeView === VIEW_TYPES.HISTORY} icon={History} label="Task History" onClick={() => setActiveView(VIEW_TYPES.HISTORY)} />
+          <NavItem active={activeView === VIEW_TYPES.NOTES} icon={StickyNote} label="Notes" onClick={() => setActiveView(VIEW_TYPES.NOTES)} />
+        </div>
+
+        <div className="p-4 border-t border-slate-100">
+          <button 
+            onClick={exportToCSV}
+            className="w-full flex items-center justify-center gap-2 p-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-600 transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            <span className="hidden md:block text-sm font-medium">Export Data</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Main Content Area */}
+      <main className="flex-1 overflow-y-auto p-4 md:p-8">
+        <header className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-4">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-800">
+              {activeView.charAt(0).toUpperCase() + activeView.slice(1)} Dashboard
+            </h1>
+            <p className="text-slate-500">Manage your workflow and productivity efficiently.</p>
+          </div>
+          
+          <div className="flex items-center gap-3">
+            <div className="relative group">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input 
+                type="text" 
+                placeholder="Search everything..." 
+                className="pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 w-full md:w-64 transition-all"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+            <button 
+              onClick={() => handleOpenModal()}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 shadow-md shadow-indigo-100 transition-all active:scale-95"
+            >
+              <Plus className="w-5 h-5" />
+              <span className="hidden sm:inline">New Task</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Dynamic Views */}
+        {activeView === VIEW_TYPES.TASKS && (
+          <TaskListView tasks={tasks} onEdit={handleOpenModal} onDelete={deleteTask} searchTerm={searchTerm} />
+        )}
+        {activeView === VIEW_TYPES.CALENDAR && (
+          <CalendarView tasks={tasks} />
+        )}
+        {activeView === VIEW_TYPES.CATEGORIES && (
+          <AnalyticsView tasks={tasks} />
+        )}
+        {activeView === VIEW_TYPES.HISTORY && (
+          <HistoryView tasks={tasks} onEdit={handleOpenModal} onDelete={deleteTask} />
+        )}
+        {activeView === VIEW_TYPES.NOTES && (
+          <NotesView notes={notes} setNotes={setNotes} onConvertToTask={(task) => {
+            setFormData(task);
+            setIsModalOpen(true);
+          }} />
+        )}
+      </main>
+
+      {/* Modal for Creating/Editing */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+              <h2 className="text-xl font-bold">{editingTask ? 'Edit Task' : 'Create New Task'}</h2>
+              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <XCircle className="w-6 h-6" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTask} className="p-6 space-y-4">
+              <div className="flex gap-2 items-end">
+                <div className="flex-1">
+                  <label className="block text-sm font-semibold mb-1">Title</label>
+                  <input 
+                    required
+                    className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                    value={formData.title}
+                    onChange={e => setFormData({...formData, title: e.target.value})}
+                  />
+                </div>
+                <button 
+                  type="button" 
+                  onClick={handleAiBreakdown}
+                  disabled={!formData.title || isAiLoading}
+                  className="p-2.5 bg-purple-50 text-purple-600 border border-purple-100 rounded-lg hover:bg-purple-100 transition-colors disabled:opacity-50 flex items-center gap-2 text-sm font-bold"
+                  title="Break down with AI"
+                >
+                  {isAiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                  <span className="sr-only sm:not-sr-only">✨ Breakdown</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold mb-1">Date</label>
+                  <input 
+                    type="date"
+                    required
+                    className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                    value={formData.date}
+                    onChange={e => setFormData({...formData, date: e.target.value})}
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-1">Status</label>
+                  <select 
+                    className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                    value={formData.status}
+                    onChange={e => setFormData({...formData, status: e.target.value})}
+                  >
+                    <option value="PENDING">PENDING</option>
+                    <option value="ON-GOING">ON-GOING</option>
+                    <option value="DONE">DONE</option>
+                    <option value="CANCELLED">CANCELLED</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold mb-1">Description</label>
+                <textarea 
+                  rows="3"
+                  placeholder="Task steps or details..."
+                  className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
+                  value={formData.description}
+                  onChange={e => setFormData({...formData, description: e.target.value})}
+                ></textarea>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold mb-1">Remarks</label>
+                <input 
+                  placeholder="Additional info..."
+                  className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                  value={formData.remarks}
+                  onChange={e => setFormData({...formData, remarks: e.target.value})}
+                />
+              </div>
+              <div className="pt-4 flex gap-3">
+                <button type="button" onClick={() => setIsModalOpen(false)} className="flex-1 py-2.5 border rounded-lg font-medium hover:bg-slate-50">Cancel</button>
+                <button type="submit" className="flex-1 py-2.5 bg-indigo-600 text-white rounded-lg font-medium hover:bg-indigo-700">Save Task</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// --- Sub-Views ---
+
+function TaskListView({ tasks, onEdit, onDelete, searchTerm }) {
+  const filtered = tasks.filter(t => 
+    t.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
+    t.description.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+      {filtered.length === 0 ? (
+        <div className="col-span-full py-20 text-center bg-white rounded-2xl border-2 border-dashed border-slate-200 text-slate-400">
+          <p>No tasks found. Click "New Task" to get started.</p>
+        </div>
+      ) : (
+        filtered.map(task => (
+          <TaskCard key={task.id} task={task} onEdit={onEdit} onDelete={onDelete} />
+        ))
+      )}
+    </div>
+  );
+}
+
+function TaskCard({ task, onEdit, onDelete }) {
+  const config = STATUS_CONFIG[task.status];
+  const Icon = config.icon;
+
+  return (
+    <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 hover:shadow-md transition-shadow group">
+      <div className="flex justify-between items-start mb-3">
+        <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold border flex items-center gap-1.5 ${config.color}`}>
+          <Icon className="w-3 h-3" />
+          {task.status}
+        </span>
+        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button onClick={() => onEdit(task)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-md">
+            <Edit3 className="w-4 h-4" />
+          </button>
+          <button onClick={() => onDelete(task.id)} className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md">
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+      <h3 className="font-bold text-lg mb-1 leading-tight">{task.title}</h3>
+      <p className="text-slate-500 text-sm line-clamp-2 mb-3">{task.description}</p>
+      <div className="flex items-center gap-3 text-xs text-slate-400 border-t border-slate-50 pt-3">
+        <div className="flex items-center gap-1">
+          <Calendar className="w-3 h-3" />
+          {task.date}
+        </div>
+        {task.remarks && (
+          <div className="flex items-center gap-1 truncate max-w-[120px]">
+            <FileText className="w-3 h-3" />
+            {task.remarks}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CalendarView({ tasks }) {
+  const [currentDate, setCurrentDate] = useState(new Date());
+  const [calendarMode, setCalendarMode] = useState('month'); // 'month', 'day', 'year'
+
+  const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  
+  const next = () => {
+    const d = new Date(currentDate);
+    if (calendarMode === 'month') d.setMonth(d.getMonth() + 1);
+    else if (calendarMode === 'day') d.setDate(d.getDate() + 1);
+    else d.setFullYear(d.getFullYear() + 1);
+    setCurrentDate(d);
+  };
+
+  const prev = () => {
+    const d = new Date(currentDate);
+    if (calendarMode === 'month') d.setMonth(d.getMonth() - 1);
+    else if (calendarMode === 'day') d.setDate(d.getDate() - 1);
+    else d.setFullYear(d.getFullYear() - 1);
+    setCurrentDate(d);
+  };
+
+  const daysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
+  const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
+
+  const renderMonthView = () => {
+    const totalDays = daysInMonth(currentDate.getFullYear(), currentDate.getMonth());
+    const days = [];
+    for (let i = 0; i < firstDayOfMonth; i++) days.push(null);
+    for (let i = 1; i <= totalDays; i++) days.push(i);
+
+    return (
+      <div className="grid grid-cols-7 gap-1">
+        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
+          <div key={d} className="p-2 text-center text-xs font-bold text-slate-400 uppercase">{d}</div>
+        ))}
+        {days.map((day, idx) => {
+          const formattedDate = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          const dayTasks = tasks.filter(t => t.date === formattedDate);
+          
+          return (
+            <div key={idx} className={`min-h-[100px] border border-slate-100 p-2 rounded-lg ${day ? 'bg-white' : 'bg-slate-50/50'}`}>
+              {day && (
+                <>
+                  <span className={`text-sm font-medium ${day === new Date().getDate() && currentDate.getMonth() === new Date().getMonth() ? 'bg-indigo-600 text-white w-6 h-6 flex items-center justify-center rounded-full' : ''}`}>{day}</span>
+                  <div className="mt-1 space-y-1">
+                    {dayTasks.map(t => (
+                      <div key={t.id} className="text-[9px] truncate bg-indigo-50 text-indigo-700 p-1 rounded border border-indigo-100">{t.title}</div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+      <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <button onClick={prev} className="p-2 hover:bg-slate-100 rounded-lg"><ChevronLeft className="w-5 h-5" /></button>
+          <h3 className="font-bold text-lg min-w-[150px] text-center">
+            {calendarMode === 'day' && currentDate.toDateString()}
+            {calendarMode === 'month' && `${monthNames[currentDate.getMonth()]} ${currentDate.getFullYear()}`}
+            {calendarMode === 'year' && currentDate.getFullYear()}
+          </h3>
+          <button onClick={next} className="p-2 hover:bg-slate-100 rounded-lg"><ChevronRight className="w-5 h-5" /></button>
+        </div>
+        <div className="flex p-1 bg-slate-100 rounded-lg">
+          {['day', 'month', 'year'].map(mode => (
+            <button 
+              key={mode} 
+              onClick={() => setCalendarMode(mode)}
+              className={`px-3 py-1 text-sm font-medium rounded-md transition-all ${calendarMode === mode ? 'bg-white shadow-sm text-indigo-600' : 'text-slate-500'}`}
+            >
+              {mode.charAt(0).toUpperCase() + mode.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="p-4">
+        {calendarMode === 'month' && renderMonthView()}
+        {calendarMode === 'day' && (
+           <div className="py-10 text-center">
+              <h4 className="text-xl font-bold mb-4">Tasks for {currentDate.toLocaleDateString()}</h4>
+              <div className="max-w-md mx-auto space-y-2">
+                {tasks.filter(t => t.date === currentDate.toISOString().split('T')[0]).map(t => (
+                  <div key={t.id} className="p-3 bg-indigo-50 text-indigo-700 rounded-lg border border-indigo-100 text-left">
+                    {t.title} - <span className="text-xs">{t.status}</span>
+                  </div>
+                ))}
+                {tasks.filter(t => t.date === currentDate.toISOString().split('T')[0]).length === 0 && <p className="text-slate-400">No tasks today.</p>}
+              </div>
+           </div>
+        )}
+        {calendarMode === 'year' && (
+          <div className="grid grid-cols-3 gap-4 p-4">
+            {monthNames.map((name, i) => (
+              <div key={name} className="p-4 border rounded-xl hover:border-indigo-300 transition-colors cursor-pointer" onClick={() => { setCurrentDate(new Date(currentDate.getFullYear(), i, 1)); setCalendarMode('month'); }}>
+                <h5 className="font-bold text-center">{name}</h5>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AnalyticsView({ tasks }) {
+  const [advice, setAdvice] = useState("");
+  const [loadingAdvice, setLoadingAdvice] = useState(false);
+
+  const stats = useMemo(() => {
+    const now = new Date();
+    const startOfWeek = new Date(now);
+    startOfWeek.setDate(now.getDate() - now.getDay());
+    
+    return {
+      total: tasks.length,
+      done: tasks.filter(t => t.status === 'DONE').length,
+      ongoing: tasks.filter(t => t.status === 'ON-GOING').length,
+      pending: tasks.filter(t => t.status === 'PENDING').length,
+      cancelled: tasks.filter(t => t.status === 'CANCELLED').length,
+      today: tasks.filter(t => t.date === now.toISOString().split('T')[0]).length,
+      weekly: tasks.filter(t => new Date(t.date) >= startOfWeek).length
+    };
+  }, [tasks]);
+
+  // ✨ AI Feature: Get Productivity Advice
+  const fetchAdvice = async () => {
+    setLoadingAdvice(true);
+    try {
+      const pendingTasks = tasks.filter(t => t.status !== 'DONE').map(t => t.title).join(", ");
+      const msg = await callGemini(
+        `Tasks: ${pendingTasks}. Statistics: ${stats.done} done out of ${stats.total}.`,
+        `You are a high-performance productivity coach. Look at the tasks and give a short (2-sentence) punchy focus recommendation for the user. Mention one specific task if relevant.`,
+        false
+      );
+      setAdvice(msg);
+    } catch (e) {
+      setAdvice("Focus on your most urgent task today!");
+    } finally {
+      setLoadingAdvice(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard label="Completed" value={stats.done} color="text-green-600" />
+        <StatCard label="On-Going" value={stats.ongoing} color="text-blue-600" />
+        <StatCard label="Pending" value={stats.pending} color="text-gray-600" />
+        <StatCard label="Today's Load" value={stats.today} color="text-indigo-600" />
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-6">
+        <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm flex flex-col">
+          <div className="flex justify-between items-center mb-4">
+            <h3 className="font-bold text-lg flex items-center gap-2">
+              <Lightbulb className="w-5 h-5 text-amber-500" /> ✨ AI Focus Assistant
+            </h3>
+            <button 
+              onClick={fetchAdvice}
+              disabled={loadingAdvice || tasks.length === 0}
+              className="text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-full font-bold hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {loadingAdvice ? "Thinking..." : "Get Advice"}
+            </button>
+          </div>
+          <div className="flex-1 bg-slate-50 rounded-xl p-4 border border-slate-100 italic text-slate-600 text-sm">
+            {advice || (tasks.length === 0 ? "Add some tasks to get AI-powered focus tips!" : "Click 'Get Advice' to see where you should focus your energy.")}
+          </div>
+        </div>
+        
+        <div className="bg-indigo-600 p-6 rounded-2xl shadow-lg text-white">
+          <h3 className="font-bold text-lg mb-2">Efficiency Report</h3>
+          <p className="text-indigo-100 text-sm mb-6">Your current completion rate based on total tasks created.</p>
+          <div className="flex items-center justify-center p-8">
+            <div className="relative w-32 h-32 flex items-center justify-center border-8 border-indigo-400 rounded-full">
+              <span className="text-3xl font-bold">{Math.round((stats.done / (stats.total || 1)) * 100)}%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
+        <h3 className="font-bold text-lg mb-4 flex items-center gap-2">
+          <Filter className="w-5 h-5 text-indigo-500" /> Categorized Overview
+        </h3>
+        <div className="grid md:grid-cols-2 gap-8">
+          <div className="space-y-4">
+            <CategoryItem label="Daily Tasks" count={stats.today} percentage={(stats.today / (stats.total || 1)) * 100} />
+            <CategoryItem label="Weekly Tasks" count={stats.weekly} percentage={(stats.weekly / (stats.total || 1)) * 100} />
+          </div>
+          <div className="space-y-4">
+            <CategoryItem label="Monthly Tasks" count={tasks.filter(t => new Date(t.date).getMonth() === new Date().getMonth()).length} percentage={75} />
+            <CategoryItem label="Yearly Focus" count={tasks.filter(t => new Date(t.date).getFullYear() === new Date().getFullYear()).length} percentage={100} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HistoryView({ tasks, onEdit, onDelete }) {
+  const sorted = [...tasks].sort((a, b) => new Date(b.date) - new Date(a.date));
+  const newTasks = sorted.filter(t => new Date(t.date) >= new Date());
+  const oldTasks = sorted.filter(t => new Date(t.date) < new Date());
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h3 className="font-bold text-slate-400 text-xs uppercase tracking-widest mb-4">Upcoming & Active</h3>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {newTasks.map(task => <TaskCard key={task.id} task={task} onEdit={onEdit} onDelete={onDelete} />)}
+        </div>
+      </div>
+      <div className="opacity-75">
+        <h3 className="font-bold text-slate-400 text-xs uppercase tracking-widest mb-4">Past Tasks</h3>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {oldTasks.map(task => <TaskCard key={task.id} task={task} onEdit={onEdit} onDelete={onDelete} />)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NotesView({ notes, setNotes, onConvertToTask }) {
+  const [newNote, setNewNote] = useState({ title: '', content: '' });
+  const [aiNoteLoading, setAiNoteLoading] = useState(null);
+
+  const addNote = () => {
+    if (!newNote.title) return;
+    setNotes([...notes, { ...newNote, id: Date.now(), createdAt: new Date().toLocaleDateString() }]);
+    setNewNote({ title: '', content: '' });
+  };
+
+  const deleteNote = (id) => setNotes(notes.filter(n => n.id !== id));
+
+  // ✨ AI Feature: Convert Note to Task
+  const convertToTask = async (note) => {
+    setAiNoteLoading(note.id);
+    try {
+      const result = await callGemini(
+        `Note Title: ${note.title}. Content: ${note.content}`,
+        `Convert this note into a task. Output JSON: { "title": "concise task title", "description": "detailed description", "date": "YYYY-MM-DD (suggest one relative to today)", "remarks": "any note context" }`,
+        true
+      );
+      onConvertToTask({
+        ...result,
+        status: 'PENDING'
+      });
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setAiNoteLoading(null);
+    }
+  };
+
+  return (
+    <div className="grid lg:grid-cols-3 gap-6">
+      <div className="lg:col-span-1 bg-white p-6 rounded-2xl border border-slate-100 shadow-sm h-fit">
+        <h3 className="font-bold text-lg mb-4">New Note</h3>
+        <input 
+          placeholder="Title"
+          className="w-full p-2 border rounded-lg mb-3 outline-none focus:ring-2 focus:ring-indigo-500"
+          value={newNote.title}
+          onChange={e => setNewNote({...newNote, title: e.target.value})}
+        />
+        <textarea 
+          placeholder="Write details..."
+          rows="4"
+          className="w-full p-2 border rounded-lg mb-3 outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
+          value={newNote.content}
+          onChange={e => setNewNote({...newNote, content: e.target.value})}
+        ></textarea>
+        <button onClick={addNote} className="w-full py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors">Add Note</button>
+      </div>
+      <div className="lg:col-span-2 grid gap-4 sm:grid-cols-2">
+        {notes.length === 0 ? (
+          <div className="col-span-full py-10 text-center text-slate-400">No notes yet. Create one on the left!</div>
+        ) : (
+          notes.map(note => (
+            <div key={note.id} className="p-4 bg-yellow-50 border border-yellow-100 rounded-xl relative group shadow-sm flex flex-col">
+              <div className="absolute top-2 right-2 flex gap-1">
+                <button 
+                  onClick={() => convertToTask(note)} 
+                  disabled={aiNoteLoading === note.id}
+                  className="p-1.5 opacity-0 group-hover:opacity-100 text-yellow-700 bg-white/50 hover:bg-white rounded border border-yellow-200"
+                  title="Convert to Task ✨"
+                >
+                  {aiNoteLoading === note.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                </button>
+                <button onClick={() => deleteNote(note.id)} className="p-1.5 opacity-0 group-hover:opacity-100 text-red-600 bg-white/50 hover:bg-white rounded border border-red-100">
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+              <h4 className="font-bold mb-2 pr-12">{note.title}</h4>
+              <p className="text-sm text-yellow-800 line-clamp-4 flex-1">{note.content}</p>
+              <div className="mt-4 text-[10px] text-yellow-600 font-medium flex items-center justify-between">
+                <span>{note.createdAt}</span>
+                <span className="hidden group-hover:inline-block text-[9px] font-bold">✨ AI ENABLED</span>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+// --- Micro Components ---
+
+function NavItem({ active, icon: Icon, label, onClick }) {
+  return (
+    <button 
+      onClick={onClick}
+      className={`w-full flex items-center gap-3 p-3 rounded-xl transition-all ${active ? 'bg-indigo-50 text-indigo-700 font-bold shadow-sm border border-indigo-100' : 'text-slate-500 hover:bg-slate-50'}`}
+    >
+      <Icon className={`w-5 h-5 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
+      <span className="hidden md:block text-sm">{label}</span>
+      {active && <div className="hidden md:block ml-auto w-1.5 h-1.5 bg-indigo-600 rounded-full" />}
+    </button>
+  );
+}
+
+function StatCard({ label, value, color }) {
+  return (
+    <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
+      <p className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-1">{label}</p>
+      <h4 className={`text-3xl font-black ${color}`}>{value}</h4>
+    </div>
+  );
+}
+
+function CategoryItem({ label, count, percentage }) {
+  return (
+    <div className="group">
+      <div className="flex justify-between text-sm mb-1.5">
+        <span className="font-medium text-slate-600">{label}</span>
+        <span className="text-slate-400 font-bold">{count}</span>
+      </div>
+      <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+        <div className="bg-indigo-500 h-full transition-all duration-1000" style={{ width: `${percentage}%` }} />
+      </div>
+    </div>
+  );
+}
